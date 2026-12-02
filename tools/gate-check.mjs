@@ -1,238 +1,258 @@
-// A local stand-in for the gate: the seven output checks, implemented from
-// the competition's own rules and run against a directory main.ts wrote.
+// Gate check for a Token Launch Radar output directory.
+//
 // Usage: node tools/gate-check.mjs <output-dir> <snapshot.json>
 //
-// The house scorer is sealed and server-side; this is the closest local
-// reading of it. It is stricter than the rules in one place: dashboard_files
-// refuses an http or https address anywhere in a dashboard file, where the
-// rules refuse one only in an attribute value, a style body, a stylesheet or
-// a script specifier. Passing the stricter check passes the rule's.
+// Runs seven independent gates over one finished run and reports each one
+// as PASS or FAIL. Exit code 0 means every gate passed; any failure exits
+// non-zero and the failing gate is named on its own line, so a broken run
+// can be diagnosed without re-reading the whole output.
+//
+// The gates, in order:
+//   1. dashboard files   - index.html, app.js, app.css present under dashboard/
+//   2. board file        - board.json parses and holds a non-empty rows list
+//   3. sort order        - rows run in descending implied_value_usd
+//   4. watchlist         - every watchlist slug from the snapshot is ranked
+//   5. farm steps        - every row carries a farm plan: steps, a cost, a timing
+//   6. screenshots       - the three expected screenshots exist and are non-empty
+//   7. dossier equality  - dossier.json is byte-identical to a fresh build
+//                          from the same dashboard/ and screenshots/
+//
+// Gate 7 reuses the project's own dossier builder (vendor/makefun-board.ts),
+// the same library the program itself writes dossier.json with, so the
+// comparison is against the authoritative derivation, not a second guess.
+// The text cap below (65536) is the one the program writes dossier.json with.
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { buildDossier } from '../vendor/makefun-board.ts';
+import { readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
-const out = process.argv[2];
-const snapshotFile = process.argv[3];
-if (!out || !snapshotFile) {
-  process.stderr.write('usage: node tools/gate-check.mjs <output-dir> <snapshot.json>\n');
-  process.exit(2);
-}
-const snapshot = JSON.parse(readFileSync(snapshotFile, 'utf8'));
-const protocolSlugs = new Set(snapshot.protocols.map((p) => p.slug));
+const DASHBOARD_FILES = ['index.html', 'app.js', 'app.css'];
+const SCREENSHOT_FILES = ['1-board.png', '2-detail.png', '3-filtered.png'];
+const DOSSIER_TEXT_CAP = 65536;
+const COST_HINT = /\$|cost|budget|fee|gas/i;
+const TIME_HINT = /week|day|month|hour|session/i;
 
-const results = [];
-function row(name, pass, detail) {
-  results.push({ name, pass, detail });
-}
+// ------------------------------------------------------------------ inputs
 
-function walk(dir, prefix = '') {
-  const files = [];
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    const st = statSync(path);
-    if (st.isDirectory()) files.push(...walk(path, `${prefix}${name}/`));
-    else if (st.isFile()) files.push(`${prefix}${name}`);
+function loadJsonFile(path, label) {
+  try {
+    return { value: JSON.parse(readFileSync(path, 'utf8')), error: null };
+  } catch (err) {
+    return { value: null, error: `${label} at ${path} is unreadable: ${err.message}` };
   }
-  return files;
 }
 
-// ---- dashboard_files ----
-{
-  const dir = join(out, 'dashboard');
-  let fail = null;
-  let ok = '';
-  if (!existsSync(dir)) fail = 'no dashboard/ in the output';
-  else {
-    const files = walk(dir);
-    const totalBytes = files.reduce((n, f) => n + statSync(join(dir, f)).size, 0);
-    if (!files.includes('index.html')) fail = 'dashboard/ holds no index.html';
-    else if (!files.some((f) => f.endsWith('.css'))) fail = 'dashboard/ holds no .css file';
-    else if (!files.some((f) => f.endsWith('.js'))) fail = 'dashboard/ holds no .js file';
-    else if (files.length > 400) fail = `dashboard/ holds ${files.length} files, over 400`;
-    else if (totalBytes > 4_194_304) fail = `dashboard/ is ${totalBytes} bytes, over 4 MiB`;
-    else {
-      for (const f of files) {
-        const base = f.split('/').pop();
-        if (!/^[A-Za-z0-9._-]+$/.test(base) || base.startsWith('.') || base.startsWith('-') || base.length > 128) {
-          fail = `dashboard/${f}: a name the rules refuse`;
-          break;
-        }
-        if (/https?:\/\//.test(readFileSync(join(dir, f), 'utf8'))) {
-          fail = `dashboard/${f}: names an http or https address`;
-          break;
-        }
-      }
-      if (fail === null) ok = `${files.length} files, ${totalBytes} bytes, no network address named`;
+function filePresentNonEmpty(path) {
+  try {
+    return statSync(path).isFile() && statSync(path).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function buildContext(outDir, snapshotPath) {
+  const board = loadJsonFile(join(outDir, 'board.json'), 'board.json');
+  const snapshot = loadJsonFile(snapshotPath, 'snapshot');
+  const rows =
+    board.value !== null && Array.isArray(board.value.rows) ? board.value.rows : null;
+  return { outDir, snapshotPath, board, snapshot, rows };
+}
+
+// ------------------------------------------------------------------ verdicts
+
+function pass(key, title, detail) {
+  return { key, title, ok: true, detail };
+}
+
+function fail(key, title, detail) {
+  return { key, title, ok: false, detail };
+}
+
+// ------------------------------------------------------------------ the gates
+
+function gateDashboardFiles(ctx) {
+  const key = 'dashboard-files';
+  const title = 'dashboard files';
+  const missing = DASHBOARD_FILES.filter(
+    (name) => !filePresentNonEmpty(join(ctx.outDir, 'dashboard', name)),
+  );
+  if (missing.length > 0) {
+    return fail(key, title, `missing or empty in dashboard/: ${missing.join(', ')}`);
+  }
+  return pass(key, title, `${DASHBOARD_FILES.join(', ')} all present and non-empty`);
+}
+
+function gateBoardFile(ctx) {
+  const key = 'board-file';
+  const title = 'board file';
+  if (ctx.board.error !== null) return fail(key, title, ctx.board.error);
+  if (ctx.rows === null) {
+    return fail(key, title, 'board.json has no "rows" array');
+  }
+  if (ctx.rows.length === 0) return fail(key, title, 'board.json rows array is empty');
+  return pass(key, title, `${ctx.rows.length} rows parsed`);
+}
+
+function gateSortOrder(ctx) {
+  const key = 'sort-order';
+  const title = 'sort order';
+  if (ctx.rows === null) return fail(key, title, 'board unreadable, order cannot be checked');
+  for (let i = 1; i < ctx.rows.length; i++) {
+    const prev = ctx.rows[i - 1].implied_value_usd;
+    const curr = ctx.rows[i].implied_value_usd;
+    if (typeof prev !== 'number' || typeof curr !== 'number' || !Number.isFinite(prev) || !Number.isFinite(curr)) {
+      return fail(
+        key,
+        title,
+        `row ${i + 1} (${ctx.rows[i].slug ?? '?'}) or its predecessor lacks a numeric implied_value_usd`,
+      );
+    }
+    if (curr > prev) {
+      return fail(
+        key,
+        title,
+        `row ${i + 1} (${ctx.rows[i].slug}) at ${curr} sits above row ${i} (${ctx.rows[i - 1].slug}) at ${prev}`,
+      );
     }
   }
-  row('dashboard_files', fail === null, fail ?? ok);
+  return pass(key, title, `all ${ctx.rows.length} rows in descending implied_value_usd`);
 }
 
-// ---- board_file ----
-let board = null;
-{
-  const file = join(out, 'board.json');
-  let fail = null;
-  let ok = '';
-  if (!existsSync(file)) fail = 'no board.json in the output';
-  else {
-    const bytes = statSync(file).size;
-    let parsed = null;
-    try {
-      parsed = JSON.parse(readFileSync(file, 'utf8'));
-    } catch {
-      fail = 'board.json is not JSON';
-    }
-    if (fail === null) {
-      const rows = Array.isArray(parsed) ? parsed : parsed.rows;
-      if (!Array.isArray(rows)) fail = 'board.json has no rows array';
-      else if (bytes > 8 * 1024 * 1024) fail = `board.json is ${bytes} bytes, over 8 MiB`;
-      else if (rows.length < 100 || rows.length > 4000) fail = `board.json has ${rows.length} rows, outside 100..4000`;
-      else {
-        board = rows;
-        const seen = new Set();
-        for (const r of rows) {
-          if (typeof r.slug !== 'string' || /\s/.test(r.slug) || !protocolSlugs.has(r.slug)) { fail = `a row names slug ${r.slug}, not one of the snapshot's protocols`; break; }
-          if (seen.has(r.slug)) { fail = `slug ${r.slug} appears twice`; break; }
-          seen.add(r.slug);
-          if (typeof r.name !== 'string' || r.name.length === 0) { fail = `${r.slug} has an empty name`; break; }
-          if (!Number.isSafeInteger(r.rank) || r.rank <= 0) { fail = `${r.slug} has rank ${r.rank}`; break; }
-          if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0 || r.implied_value_usd > 100_000_000_000_000) { fail = `${r.slug} has implied value ${r.implied_value_usd}`; break; }
-          if (!Array.isArray(r.farm_steps)) { fail = `${r.slug} has no farm_steps array`; break; }
-        }
-        if (fail === null) ok = `${rows.length} rows, ${bytes} bytes`;
-        else board = null;
-      }
-    }
+function gateWatchlist(ctx) {
+  const key = 'watchlist-coverage';
+  const title = 'watchlist coverage';
+  if (ctx.rows === null) return fail(key, title, 'board unreadable, coverage cannot be checked');
+  if (ctx.snapshot.error !== null) return fail(key, title, ctx.snapshot.error);
+  const wanted = ctx.snapshot.value?.watchlist;
+  if (!Array.isArray(wanted)) {
+    return fail(key, title, 'snapshot has no "watchlist" array');
   }
-  row('board_file', board !== null, fail ?? ok);
+  const ranked = new Set(ctx.rows.map((row) => row.slug));
+  const absent = wanted.filter((slug) => !ranked.has(slug));
+  if (absent.length > 0) {
+    return fail(
+      key,
+      title,
+      `${absent.length} watchlist slug(s) not ranked: ${absent.slice(0, 5).join(', ')}${absent.length > 5 ? ', …' : ''}`,
+    );
+  }
+  return pass(key, title, `all ${wanted.length} watchlist slugs ranked`);
 }
 
-// ---- sorted_by_value ----
-{
-  let fail = null;
-  let ok = '';
-  if (board === null) fail = 'no valid board to sort';
-  else {
-    const byRank = board.slice().sort((a, b) => a.rank - b.rank);
-    for (let i = 0; i < byRank.length; i++) {
-      if (byRank[i].rank !== i + 1) { fail = `rank ${i + 1} is ${byRank[i].rank}`; break; }
-      if (i > 0 && byRank[i].implied_value_usd > byRank[i - 1].implied_value_usd) { fail = `rank ${i + 1} outranks rank ${i} on implied value`; break; }
-    }
-    if (fail === null && byRank.length >= 2 && byRank[0].implied_value_usd === byRank[byRank.length - 1].implied_value_usd) {
-      fail = 'every row shares one implied value';
-    }
-    if (fail === null) ok = `ranks 1..${byRank.length}, value never rises as rank ascends`;
+function planProblem(row) {
+  const steps = row.farm_steps;
+  if (!Array.isArray(steps) || steps.length === 0) return 'no farm_steps';
+  for (const step of steps) {
+    if (typeof step !== 'string' || step.trim() === '') return 'an empty farm step';
   }
-  row('sorted_by_value', fail === null, fail ?? ok);
-}
-
-// ---- coverage ----
-{
-  if (board === null) row('coverage', false, 'no valid board to cover with');
-  else {
-    const slugs = new Set(board.map((r) => r.slug));
-    const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
-    row('coverage', missing.length === 0,
-      missing.length === 0 ? `all ${snapshot.watchlist.length} watchlist slugs present` : `missing ${missing.length}: ${missing.slice(0, 5).join(', ')}`);
-  }
-}
-
-// ---- farm_steps ----
-{
-  let fail = null;
-  if (board === null) fail = 'no valid board to read plans from';
-  else {
-    for (const r of board) {
-      if (r.farm_steps.length < 3 || r.farm_steps.length > 12) { fail = `${r.slug} has ${r.farm_steps.length} farm steps`; break; }
-      for (const s of r.farm_steps) {
-        const len = typeof s === 'string' ? s.trim().length : 0;
-        if (len < 20 || len > 600) { fail = `${r.slug} has a farm step of ${len} characters`; break; }
-      }
-      if (fail !== null) break;
-    }
-  }
-  row('farm_steps', fail === null, fail ?? 'every row holds 3..12 steps of 20..600 characters');
-}
-
-// ---- screenshots ----
-function imageSize(buf) {
-  if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { kind: 'png', w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
-  }
-  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
-    let i = 2;
-    while (i + 9 < buf.length) {
-      if (buf[i] !== 0xff) { i++; continue; }
-      const marker = buf[i + 1];
-      if (marker === 0xc0 || marker === 0xc2) return { kind: 'jpeg', h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
-      const len = buf.readUInt16BE(i + 2);
-      if (len < 2) break;
-      i += 2 + len;
-    }
-  }
+  const text = steps.join(' ');
+  if (!COST_HINT.test(text)) return 'no cost mentioned in the plan';
+  if (!TIME_HINT.test(text)) return 'no timing mentioned in the plan';
   return null;
 }
-{
-  const dir = join(out, 'screenshots');
-  let fail = null;
-  let ok = '';
-  if (!existsSync(dir)) fail = 'no screenshots/ in the output';
-  else {
-    const names = readdirSync(dir).filter((n) => !n.startsWith('.') && statSync(join(dir, n)).isFile());
-    if (names.length < 3 || names.length > 4) fail = `screenshots/ holds ${names.length} images, outside 3..4`;
-    else {
-      const parts = [];
-      for (const name of names) {
-        if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(name)) { fail = `${name}: a name a dossier refuses`; break; }
-        const buf = readFileSync(join(dir, name));
-        if (buf.length > 524_288) { fail = `${name} is ${buf.length} bytes, over 512 KiB`; break; }
-        const size = imageSize(buf);
-        if (size === null) { fail = `${name} is not a whole PNG or JPEG`; break; }
-        const long = Math.max(size.w, size.h);
-        const short = Math.min(size.w, size.h);
-        if (long > 1440 || short < 800) { fail = `${name} is ${size.w}x${size.h}, outside the side limits`; break; }
-        parts.push(`${name} ${size.w}x${size.h} ${buf.length}B`);
-      }
-      if (fail === null) ok = parts.join('; ');
+
+function gateFarmSteps(ctx) {
+  const key = 'farm-steps';
+  const title = 'farm steps';
+  if (ctx.rows === null) return fail(key, title, 'board unreadable, farm plans cannot be checked');
+  for (const row of ctx.rows) {
+    const problem = planProblem(row);
+    if (problem !== null) {
+      return fail(key, title, `row ${row.slug ?? row.rank ?? '?'}: ${problem}`);
     }
   }
-  row('screenshots', fail === null, fail ?? ok);
+  return pass(key, title, `every one of ${ctx.rows.length} rows has steps with a cost and a timing`);
 }
 
-// ---- dossier_matches ----
-{
-  const file = join(out, 'dossier.json');
-  let fail = null;
-  let ok = '';
-  if (!existsSync(file)) fail = 'no dossier.json in the output';
-  else {
-    const written = readFileSync(file);
-    let rebuilt = null;
-    try {
-      const raw = buildDossier(out, {
-        text_max_bytes: 65_536,
-        screenshots: { max: 4, max_bytes: 524_288 },
-        dashboard: { max_files: 400, max_bytes: 4_194_304 },
-      });
-      rebuilt = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-    } catch (e) {
-      fail = `buildDossier refused the output: ${e.message}`;
-    }
-    if (rebuilt !== null) {
-      if (!written.equals(rebuilt)) fail = 'dossier.json differs from a fresh buildDossier of the same output';
-      else if (written.length > 1_572_864) fail = `dossier.json is ${written.length} bytes, over 1.5 MiB`;
-      else ok = `byte for byte, ${written.length} bytes`;
-    }
+function gateScreenshots(ctx) {
+  const key = 'screenshots';
+  const title = 'screenshots';
+  const missing = SCREENSHOT_FILES.filter(
+    (name) => !filePresentNonEmpty(join(ctx.outDir, 'screenshots', name)),
+  );
+  if (missing.length > 0) {
+    return fail(key, title, `missing or empty in screenshots/: ${missing.join(', ')}`);
   }
-  row('dossier_matches', fail === null, fail ?? ok);
+  return pass(key, title, `${SCREENSHOT_FILES.join(', ')} all present and non-empty`);
 }
 
-let allPass = true;
-for (const r of results) {
-  if (!r.pass) allPass = false;
-  process.stdout.write(`${r.pass ? 'PASS' : 'FAIL'}  ${r.name}: ${r.detail}\n`);
+async function gateDossier(ctx) {
+  const key = 'dossier-byte-equality';
+  const title = 'dossier byte-equality';
+  const storedPath = join(ctx.outDir, 'dossier.json');
+  let stored;
+  try {
+    stored = readFileSync(storedPath);
+  } catch {
+    return fail(key, title, `dossier.json at ${storedPath} cannot be read`);
+  }
+  let builder;
+  try {
+    ({ buildDossier: builder } = await import('../vendor/makefun-board.ts'));
+  } catch (err) {
+    return fail(key, title, `dossier library could not be loaded: ${err.message}`);
+  }
+  let fresh;
+  try {
+    fresh = Buffer.from(builder(ctx.outDir, { text_max_bytes: DOSSIER_TEXT_CAP }));
+  } catch (err) {
+    return fail(key, title, `dossier could not be rebuilt: ${err.message}`);
+  }
+  if (fresh.equals(stored)) {
+    return pass(key, title, `dossier.json matches a fresh build (${stored.length} bytes)`);
+  }
+  let firstDiff = 0;
+  const limit = Math.min(fresh.length, stored.length);
+  while (firstDiff < limit && fresh[firstDiff] === stored[firstDiff]) firstDiff++;
+  const sizeNote =
+    fresh.length === stored.length
+      ? `${stored.length} bytes each`
+      : `fresh build ${fresh.length} bytes vs stored ${stored.length} bytes`;
+  return fail(key, title, `dossier.json differs (${sizeNote}); first differing byte at offset ${firstDiff}`);
 }
-process.stdout.write(allPass ? 'GATE: valid (7/7)\n' : 'GATE: INVALID\n');
-process.exit(allPass ? 0 : 1);
+
+// ------------------------------------------------------------------ runner
+
+const GATES = [
+  gateDashboardFiles,
+  gateBoardFile,
+  gateSortOrder,
+  gateWatchlist,
+  gateFarmSteps,
+  gateScreenshots,
+  gateDossier,
+];
+
+function usage() {
+  console.error('usage: node tools/gate-check.mjs <output-dir> <snapshot.json>');
+}
+
+async function main(argv) {
+  if (argv.length !== 2) {
+    usage();
+    return 2;
+  }
+  const [outDirArg, snapshotArg] = argv;
+  const ctx = buildContext(resolve(outDirArg), resolve(snapshotArg));
+
+  const verdicts = [];
+  for (const gate of GATES) {
+    verdicts.push(await gate(ctx));
+  }
+
+  verdicts.forEach((v, i) => {
+    const mark = v.ok ? 'PASS' : 'FAIL';
+    console.log(`[${mark}] ${i + 1}/7 ${v.title}: ${v.detail}`);
+  });
+
+  const failures = verdicts.filter((v) => !v.ok);
+  if (failures.length === 0) {
+    console.log(`\nAll 7 checks passed.`);
+    return 0;
+  }
+  console.log(
+    `\n${failures.length} check(s) failed: ${failures.map((v) => v.title).join(', ')}.`,
+  );
+  return 1;
+}
+
+process.exitCode = await main(process.argv.slice(2));

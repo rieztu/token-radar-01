@@ -3,88 +3,102 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — pre-token protocols ranked by implied launch value</title>
+<title>Token Launch Radar — pre-token protocols, ranked</title>
+<meta name="description" content="A static, offline board ranking pre-token DeFi protocols by the implied value of a token they have not launched yet.">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+
 <header class="top">
   <div class="top-inner">
     <div>
-      <p class="eyebrow">TOKEN LAUNCH RADAR</p>
-      <h1>Which protocol launches next — and what is it worth?</h1>
-      <p class="lede">Every protocol DefiLlama tracks, filtered to the ones with no token that are not a wrapped or staked product of a token that already trades, ranked by the implied value of a launch. An implied value is this radar's own arithmetic, stated in the open — never a promise that a launch will happen.</p>
+      <p class="eyebrow">Pre-token protocols · DefiLlama snapshot</p>
+      <h1>What would each missing token be worth?</h1>
+      <p class="lede">This board takes protocols that have never issued a token and
+      prices the hypothetical: if one launched today, what could it plausibly be
+      worth? Every number is arithmetic on a single sealed snapshot — no launch
+      is promised, and a high rank is not a reason to deposit money.</p>
     </div>
-    <dl class="meta" id="meta"></dl>
+    <aside aria-label="Snapshot facts">
+      <dl class="meta" id="meta"></dl>
+    </aside>
   </div>
 </header>
 
-<nav class="tabs" aria-label="Views">
-  <button type="button" data-tab="board" class="tab active" aria-pressed="true">Board</button>
-  <button type="button" data-tab="live" class="tab" aria-pressed="false">Already trading</button>
-  <button type="button" data-tab="method" class="tab" aria-pressed="false">How a row earns its rank</button>
+<nav class="tabs" aria-label="Dashboard views">
+  <button type="button" class="tab active" data-tab="board" aria-pressed="true">Launch board</button>
+  <button type="button" class="tab" data-tab="live" aria-pressed="false">Already listed</button>
+  <button type="button" class="tab" data-tab="method" aria-pressed="false">How it works</button>
 </nav>
 
-<section class="controls" id="controls" aria-label="Filters">
-  <label class="ctl ctl-search">Search
-    <input type="search" id="q" placeholder="Protocol name or slug…" autocomplete="off">
+<form id="controls" class="controls" action="#" onsubmit="return false">
+  <label class="ctl ctl-search">Find a protocol
+    <input type="search" id="q" name="q" placeholder="Name or slug…" autocomplete="off">
   </label>
   <label class="ctl">Category
-    <select id="category"><option value="">All categories</option></select>
-  </label>
-  <label class="ctl">Chain
-    <select id="chain"><option value="">All chains</option></select>
-  </label>
-  <label class="ctl">Implied value at least
-    <select id="min">
-      <option value="0">Any value</option>
-      <option value="1000000">$1M</option>
-      <option value="10000000">$10M</option>
-      <option value="50000000">$50M</option>
-      <option value="100000000">$100M</option>
-      <option value="500000000">$500M</option>
+    <select id="category" name="category">
+      <option value="">Every category</option>
     </select>
   </label>
-  <label class="ctl">Sort by
-    <select id="sort">
-      <option value="value">Implied value</option>
+  <label class="ctl">Chain
+    <select id="chain" name="chain">
+      <option value="">Every chain</option>
+    </select>
+  </label>
+  <label class="ctl">Min. implied value ($)
+    <input type="number" id="min" name="min" min="0" step="1000000" value="0" inputmode="numeric">
+  </label>
+  <label class="ctl">Order by
+    <select id="sort" name="sort">
+      <option value="value" selected>Implied value</option>
       <option value="tvl">TVL</option>
-      <option value="growth">7-day TVL change</option>
+      <option value="growth">7-day growth</option>
       <option value="confidence">Confidence</option>
     </select>
   </label>
-  <label class="ctl check"><input type="checkbox" id="watchlist"> Watchlist only</label>
-  <p class="count" id="count" role="status"></p>
-</section>
+  <label class="ctl check">
+    <input type="checkbox" id="watchlist" name="watchlist">
+    Watchlist only
+  </label>
+  <p class="count" id="count" aria-live="polite"></p>
+</form>
 
-<main id="board" tabindex="-1">
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="num">#</th>
-          <th>Protocol</th>
-          <th>Category</th>
-          <th>Chains</th>
-          <th class="num">TVL</th>
-          <th class="num">7d</th>
-          <th class="num">Implied value</th>
-          <th class="num">Confidence</th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-  </div>
-  <p class="hint">Select a row to open its detail view: the value breakdown, the snapshot facts and the farm plan.</p>
+<main>
+  <section id="board" aria-label="Ranked launch candidates">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Protocol</th>
+            <th scope="col">Category</th>
+            <th scope="col">Chains</th>
+            <th scope="col" class="num">TVL</th>
+            <th scope="col" class="num">7d</th>
+            <th scope="col" class="num">Implied value</th>
+            <th scope="col" class="num">Confidence</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Pick any row to open its full valuation, farm plan and confidence
+    notes. Filters and the open protocol live in the address bar, so the exact
+    view you are looking at can be copied and shared as a link.</p>
+  </section>
+
+  <section id="live" class="live" hidden aria-label="Protocols whose tokens already trade"></section>
+
+  <section id="method" class="method" hidden aria-label="Method and model"></section>
 </main>
 
-<section id="detail" class="detail" hidden aria-label="Protocol detail"></section>
-
-<section id="live" class="live" hidden aria-label="Protocols whose tokens already trade"></section>
-
-<section id="method" class="method" hidden aria-label="Methodology"></section>
+<div id="detail" class="detail" hidden role="dialog" aria-modal="true" aria-label="Protocol detail"></div>
 
 <footer class="foot">
-  <p>Token Launch Radar · model radar-3 · Data: DefiLlama snapshot, see the board header for its date. Implied values are estimates from snapshot figures only. Nothing here is investment advice, and no row claims a launch will happen.</p>
+  <p>Built from one sealed DefiLlama snapshot, rendered entirely offline — no
+  requests leave this page. Implied values are the radar-3 model's own
+  arithmetic on that snapshot, not a prediction that a token will launch, and
+  not investment advice.</p>
 </footer>
 
 <script src="../data.js"></script>
