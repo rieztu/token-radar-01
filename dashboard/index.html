@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — pre-token protocols ranked by implied launch value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div>
+      <p class="eyebrow">TOKEN LAUNCH RADAR</p>
+      <h1>Which protocol launches next — and what is it worth?</h1>
+      <p class="lede">Every protocol DefiLlama tracks, filtered to the ones with no token that are not a wrapped or staked product of a token that already trades, ranked by the implied value of a launch. An implied value is this radar's own arithmetic, stated in the open — never a promise that a launch will happen.</p>
+    </div>
+    <dl class="meta" id="meta"></dl>
+  </div>
+</header>
+
+<nav class="tabs" aria-label="Views">
+  <button type="button" data-tab="board" class="tab active" aria-pressed="true">Board</button>
+  <button type="button" data-tab="live" class="tab" aria-pressed="false">Already trading</button>
+  <button type="button" data-tab="method" class="tab" aria-pressed="false">How a row earns its rank</button>
+</nav>
+
+<section class="controls" id="controls" aria-label="Filters">
+  <label class="ctl ctl-search">Search
+    <input type="search" id="q" placeholder="Protocol name or slug…" autocomplete="off">
+  </label>
+  <label class="ctl">Category
+    <select id="category"><option value="">All categories</option></select>
+  </label>
+  <label class="ctl">Chain
+    <select id="chain"><option value="">All chains</option></select>
+  </label>
+  <label class="ctl">Implied value at least
+    <select id="min">
+      <option value="0">Any value</option>
+      <option value="1000000">$1M</option>
+      <option value="10000000">$10M</option>
+      <option value="50000000">$50M</option>
+      <option value="100000000">$100M</option>
+      <option value="500000000">$500M</option>
+    </select>
+  </label>
+  <label class="ctl">Sort by
+    <select id="sort">
+      <option value="value">Implied value</option>
+      <option value="tvl">TVL</option>
+      <option value="growth">7-day TVL change</option>
+      <option value="confidence">Confidence</option>
+    </select>
+  </label>
+  <label class="ctl check"><input type="checkbox" id="watchlist"> Watchlist only</label>
+  <p class="count" id="count" role="status"></p>
+</section>
+
+<main id="board" tabindex="-1">
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>Protocol</th>
+          <th>Category</th>
+          <th>Chains</th>
+          <th class="num">TVL</th>
+          <th class="num">7d</th>
+          <th class="num">Implied value</th>
+          <th class="num">Confidence</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p class="hint">Select a row to open its detail view: the value breakdown, the snapshot facts and the farm plan.</p>
+</main>
+
+<section id="detail" class="detail" hidden aria-label="Protocol detail"></section>
+
+<section id="live" class="live" hidden aria-label="Protocols whose tokens already trade"></section>
+
+<section id="method" class="method" hidden aria-label="Methodology"></section>
+
+<footer class="foot">
+  <p>Token Launch Radar · model radar-3 · Data: DefiLlama snapshot, see the board header for its date. Implied values are estimates from snapshot figures only. Nothing here is investment advice, and no row claims a launch will happen.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
