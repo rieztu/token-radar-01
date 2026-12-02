@@ -8,6 +8,12 @@
 //
 //   MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>
 //
+// With no flags the grader's layout is assumed: the snapshot at
+// $MAKEFUN_INPUT_DIR/snapshot.json, else /input/snapshot.json, and the
+// output at $MAKEFUN_OUTPUT_DIR, else /output. The grader runs bare
+// `node /bot/main.ts` from /, so no flag may be required at all —
+// a missing --input must never be a usage error here.
+//
 // The run writes board.json (ranked rows), data.js (the dashboard's data),
 // copies of dashboard/ and screenshots/, and dossier.json into the output
 // directory. Two runs over the same snapshot write the same bytes.
@@ -578,23 +584,34 @@ function emitOutputs(repoRoot: string, outDir: string, snapshot: Snapshot, assem
 // CLI.
 // ---------------------------------------------------------------------------
 
-function inputPathFrom(argv: string[]): string | null {
+function inputPathFrom(argv: string[]): string {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--input' && i + 1 < argv.length) return argv[i + 1]!;
     if (arg.startsWith('--input=')) return arg.slice('--input='.length);
   }
-  return null;
+  // The grader runs bare `node /bot/main.ts`: no flag is passed, so the
+  // sealed snapshot is read from the input mount, never from a relative
+  // path (the working directory is /, not the repository).
+  const inputDir = process.env.MAKEFUN_INPUT_DIR;
+  if (inputDir !== undefined && inputDir !== '') return join(inputDir, 'snapshot.json');
+  return '/input/snapshot.json';
+}
+
+function outputDirFrom(argv: string[]): string {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--output' && i + 1 < argv.length) return argv[i + 1]!;
+    if (arg.startsWith('--output=')) return arg.slice('--output='.length);
+  }
+  // Same bare-run rule: the output mount, not a relative 'out' (which
+  // would land on the read-only filesystem root).
+  return process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 }
 
 function main(): void {
   const input = inputPathFrom(process.argv.slice(2));
-  if (input === null || input === '') {
-    console.error('usage: MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>');
-    process.exitCode = 1;
-    return;
-  }
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? 'out';
+  const outDir = outputDirFrom(process.argv.slice(2));
   const repoRoot = dirname(fileURLToPath(import.meta.url));
   const snapshot = loadSnapshot(input);
   const assembled = assemble(snapshot);
